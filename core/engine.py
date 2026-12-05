@@ -264,11 +264,19 @@ def _apply_phase_baseline(
 
 
 def _resolve_period_length(profile: UserProfile, fallback: int) -> int:
-    """经期长度用已结束记录的中位数，没有记录时用设置值。"""
-    lengths = [record.length for record in profile.sorted_periods() if record.length]
+    """经期长度用已结束记录的中位数，没有记录时用设置值。
+
+    只算 2 到 12 天的记录：连点两次「开始」会把旧记录收尾成 1 天，
+    忘了记结束又可能留下几十天的记录，两边都是误记而不是「她的经期这么长」。
+    """
+    lengths = [
+        record.length
+        for record in profile.sorted_periods()
+        if record.length and 2 <= record.length <= 12
+    ]
     if not lengths:
         return max(2, min(10, fallback))
-    return int(round(statistics.median(lengths[-6:])))
+    return max(2, min(10, int(round(statistics.median(lengths[-6:])))))
 
 
 def _phase_bounds(cycle_length: int, period_length: int) -> dict[str, tuple[float, float]]:
@@ -400,6 +408,16 @@ def compute_state(
     if underway:
         phase = PHASE_SPECS["menstrual"]
 
+    # 这一次哪天干净、还剩几天（含今天）。记录里已经写了结束日就用它，
+    # 没写就按经期长度推；推出来的日子已经过了，就按「今天还没干净」收口。
+    period_end: date | None = None
+    period_left = 0
+    if underway:
+        period_end = latest.end or (latest.start + timedelta(days=period_length - 1))
+        if period_end < today:
+            period_end = today
+        period_left = (period_end - today).days + 1
+
     base = _vector_at(reference_day)
     vector = _apply_modifiers(base, phase, profile.settings)
     vector = _apply_constitution(vector, profile.settings)
@@ -435,6 +453,8 @@ def compute_state(
         stale=stale,
         days_since_start=days_since_start,
         underway=underway,
+        period_end=period_end,
+        period_left=period_left,
         irregular=irregular,
         variability=variability,
         paused=profile.paused(today),

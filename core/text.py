@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import random
-from datetime import date
+from datetime import date, timedelta
 
 from . import clock
 from . import comfort as comfort_mod
 from .engine import (
+    _resolve_period_length,
     compute_state,
     cycle_stats,
     phase_progress_text,
@@ -107,7 +108,15 @@ def render_status(profile: UserProfile, state: PhaseState, voice: object | None 
             lines.append(f"体感：{feeling}")
     lines.append("")
     if state.underway:
-        lines.append(f"经期进行中：第 {state.days_since_start + 1} 天")
+        period_line = f"经期进行中：第 {state.days_since_start + 1} 天"
+        if state.period_end is not None:
+            left = state.period_left
+            period_line += (
+                f" / 共 {state.period_length} 天"
+                f"，预计 {pretty_date(state.period_end)} 干净"
+                + (f"（还剩 {left} 天）" if left > 0 else "（今天应该就差不多了）")
+            )
+        lines.append(period_line)
     if state.paused:
         lines.append("状态：观察期，先不做精确推算")
     elif state.irregular:
@@ -218,6 +227,8 @@ def render_brief(profile: UserProfile, state: PhaseState) -> str:
     ]
     if state.paused:
         bits.append("观察期")
+    elif state.underway and state.period_left > 0:
+        bits.append(f"还剩 {state.period_left} 天")
     else:
         bits.append(f"还有 {state.days_to_next} 天")
     bits.append(f"疼 {state.vector.pain:.0%}")
@@ -227,6 +238,91 @@ def render_brief(profile: UserProfile, state: PhaseState) -> str:
     if state.irregular:
         bits.append("不太规律")
     return " ｜ ".join(bits)
+
+
+_CAL_WEEK = ("一", "二", "三", "四", "五", "六", "日")
+
+
+def render_calendar(
+    profile: UserProfile,
+    state: PhaseState | None = None,
+    months: int = 2,
+    today: date | None = None,
+) -> str:
+    """文字版月历：群聊里也能一眼看明白哪几天在经期。
+
+    实心块是记录下来的经期，浅块是按周期推的，``*`` 是今天。
+    """
+    records = profile.sorted_periods()
+    if not records:
+        return "还没有任何记录。先说一句「经期 开始」，日历才有东西可画。"
+
+    moment = today or clock.today(profile)
+    span = _resolve_period_length(profile, profile.settings.period_length)
+    try:
+        months = int(months)
+    except (TypeError, ValueError):
+        months = 2
+    months = max(1, min(6, months))
+
+    actual: list[tuple[date, date]] = []
+    for item in records:
+        end = item.end or min(moment, item.start + timedelta(days=span - 1))
+        actual.append((item.start, max(item.start, end)))
+    future = [(begin, end) for begin, end in predict_next_periods(profile, 6) if end >= moment]
+
+    def kind_of(day: date) -> str:
+        for begin, end in actual:
+            if begin <= day <= end:
+                return "period"
+        for begin, end in future:
+            if begin <= day <= end:
+                return "predicted"
+        return "none"
+
+    lines: list[str] = ["📅 " + (profile.nickname or "她") + "的日历"]
+    cursor = moment.replace(day=1)
+    for index in range(months):
+        if index:
+            lines.append("")
+        lines.append(f"{cursor.year} 年 {cursor.month} 月")
+        lines.append(" ".join(f"{name:>3}" for name in _CAL_WEEK))
+        cells = ["   "] * cursor.weekday()
+        day = cursor
+        while day.month == cursor.month:
+            kind = kind_of(day)
+            if day == moment:
+                mark = {"period": "▓", "predicted": "░"}.get(kind, "")
+                cells.append("*" + (mark * 2 if mark else f"{day.day:>2}"))
+            elif kind == "period":
+                cells.append("▓▓▓")
+            elif kind == "predicted":
+                cells.append("░░░")
+            else:
+                cells.append(f"{day.day:>3}")
+            day += timedelta(days=1)
+        while len(cells) % 7:
+            cells.append("   ")
+        for start in range(0, len(cells), 7):
+            lines.append(" ".join(cells[start : start + 7]).rstrip())
+        cursor = (cursor + timedelta(days=32)).replace(day=1)
+
+    lines.append("")
+    lines.append("▓ 记下的经期　░ 推算的　* 今天")
+    if state is None:
+        state = compute_state(profile, moment)
+    if state is not None:
+        if state.underway and state.period_left > 0:
+            lines.append(
+                f"今天 {pretty_date(moment)}｜第 {state.cycle_day} 天 · "
+                f"{state.phase.name} ｜这次还剩 {state.period_left} 天"
+            )
+        else:
+            lines.append(
+                f"今天 {pretty_date(moment)}｜第 {state.cycle_day} 天 · "
+                f"{state.phase.name} ｜距下次 {state.days_to_next} 天"
+            )
+    return "\n".join(lines)
 
 
 def render_help(prefix: str = "") -> str:
@@ -240,11 +336,13 @@ def render_help(prefix: str = "") -> str:
             f"　{p} 状态 [简]　　当前阶段、身体和情绪（加「简」只回一行）",
             f"　{p} 预测　　　　未来三次经期时间",
             f"　{p} 历史 [条数]　最近的记录",
+            f"　{p} 日历 [月数]　这两个月哪天在经期（实心是记录）",
             "",
             "记录",
             f"　{p} 开始 [日期]　　　　记今天（或指定日期）是第一天",
             f"　{p} 结束 [日期] [备注]　记最后一天，顺带算经期长度",
             f"　{p} 疼 7　　　　　　　　今天疼到什么程度（0-10），比推算更准",
+            f"　{p} 备注 <文字>　　　　　给最近一条记录写备注（不写就显示现在的）",
             "",
             "调整",
             f"　{p} 设置 周期 29 / 经期 5 / 疼痛 1.2 / 情绪 1.1 / PMS 1.3",
@@ -419,10 +517,22 @@ def build_injection(
             f"{state.cycle_day} 天（周期 {state.cycle_length} 天），阶段：{phase_name}。"
         )
     else:
+        if state.underway and state.period_end is not None:
+            timing = (
+                f"这次经期第 {state.days_since_start + 1} 天"
+                f"（一共约 {state.period_length} 天，"
+                f"预计 {pretty_date(state.period_end)} 干净"
+            )
+            timing += (
+                f"，还剩 {state.period_left} 天）" if state.period_left > 0 else "）"
+            )
+            timing += f"，距下次月经还有 {state.days_to_next} 天。"
+        else:
+            timing = f"距下次月经还有 {state.days_to_next} 天。"
         head = (
             "【生理周期 · 内部状态卡】\n"
             f"她（{who}）今天处在月经周期第 {state.cycle_day} 天，"
-            f"阶段：{phase_name}，距下次月经还有 {state.days_to_next} 天。"
+            f"阶段：{phase_name}，{timing}"
         )
 
     if include_numbers:
@@ -590,6 +700,13 @@ def render_reminder(
         return "这两三天我最不好惹，我自己也知道。\n要是我突然不说话、或者说话冲，不是你的问题，让我缓一会儿就好。"
     if kind == "ovulation":
         return "今天状态好得有点离谱，突然想见你。"
+    if state.period_left == 1:
+        return "最后一天了，明天应该就干净。\n今天还有点沉，别急着给我安排事。"
+    if state.period_left > 1:
+        return (
+            f"差不多快干净了，还剩 {state.period_left} 天。\n"
+            "这几天特别想被夸一句，是真的。"
+        )
     return "好像快干净了，今天有点力气了。\n下午想出去走走，别又把我按回床上。"
 
 
@@ -621,6 +738,8 @@ def emotion_vector_of(state: PhaseState) -> EmotionVector:
 
 __all__ = [
     "build_injection",
+    "render_brief",
+    "render_calendar",
     "emotion_vector_of",
     "render_forecast",
     "render_help",

@@ -17,6 +17,7 @@ from . import clock
 from . import comfort as cm
 from . import text as tt
 from .engine import (
+    _resolve_period_length,
     compute_state,
     cycle_stats,
     phase_baseline,
@@ -135,6 +136,8 @@ def state_payload(
         "paused": state.paused,
         "stale": state.stale,
         "underway": state.underway,
+        "period_end": _iso(state.period_end),
+        "period_left": state.period_left,
         "pain_logged": None
         if state.pain_logged is None
         else _round(state.pain_logged),
@@ -417,6 +420,9 @@ class DashboardAPI:
                             "emoji": payload["emoji"],
                             "days_to_next": payload["days_to_next"],
                             "next_start": payload["next_start"],
+                            "underway": payload["underway"],
+                            "period_end": payload["period_end"],
+                            "period_left": payload["period_left"],
                             "pain": payload["pain"],
                             "valence": payload["valence"],
                             "mood": payload["mood"],
@@ -1175,7 +1181,7 @@ class DashboardAPI:
         records = profile.sorted_periods()
         if not records:
             return []
-        span = max(2, min(12, profile.settings.period_length))
+        span = _resolve_period_length(profile, profile.settings.period_length)
         actual: list[tuple[date, date]] = []
         for item in records:
             end = item.end or min(today, item.start + timedelta(days=span - 1))

@@ -580,6 +580,9 @@ class PhaseState:
     stale: bool = False
     days_since_start: int = 0
     underway: bool = False
+    # 这一次月经预计哪天干净、还算剩几天（含今天）；不在经期时 period_end 为 None
+    period_end: date | None = None
+    period_left: int = 0
     irregular: bool = False
     variability: float = 0.0
     paused: bool = False
@@ -592,6 +595,11 @@ class PhaseState:
         tail = "｜被哄过，缓了一些" if self.comforts else ""
         if self.overrides:
             tail += "｜管理员手动调整中"
+        if self.underway and self.period_left > 0:
+            return (
+                f"{self.phase.emoji} 周期第 {self.cycle_day}/{self.cycle_length} 天"
+                f"｜{self.phase.name}｜这次还剩 {self.period_left} 天{tail}"
+            )
         return (
             f"{self.phase.emoji} 周期第 {self.cycle_day}/{self.cycle_length} 天"
             f"｜{self.phase.name}｜距下次 {self.days_to_next} 天{tail}"

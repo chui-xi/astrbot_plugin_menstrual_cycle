@@ -164,7 +164,7 @@ function errorText(error) {
 }
 
 /* ------------------------------------------------------------------ load */
-async function refresh() {
+async function refresh(options = {}) {
   if (!app.bridge) return;
   busy(true);
   try {
@@ -193,8 +193,10 @@ async function refresh() {
       await openUser(users[0].user_key, { silent: true });
     }
   } catch (error) {
-    toast(`读取失败：${errorText(error)}`, "err");
-    el.subtitle.textContent = "读取失败，稍后再试";
+    if (!options.silent) {
+      toast(`读取失败：${errorText(error)}`, "err");
+      el.subtitle.textContent = "读取失败，稍后再试";
+    }
   } finally {
     busy(false);
   }
@@ -256,9 +258,11 @@ function renderHead(data) {
     ? `情绪联动：${linkBits.join(" + ")}`
     : "情绪联动：未连接";
   el.chipLink.classList.toggle("chip-off", linkBits.length === 0);
+  const stamp = new Date()
+    .toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
   el.subtitle.textContent = `${data.today || ""} ｜ 档案 ${(data.stats && data.stats.users) || 0} 个 · 记录 ${
     (data.stats && data.stats.records) || 0
-  } 条 · v${plugin.version || "?"}`;
+  } 条 · v${plugin.version || "?"} · 更新于 ${stamp}`;
 }
 
 function renderStats(data) {
@@ -330,7 +334,9 @@ function renderList(users) {
       if (user.present) {
         bits.push(phase.name);
         bits.push(`第 ${user.cycle_day}/${user.cycle_length} 天`);
-        if (typeof user.days_to_next === "number") {
+        if (user.underway && user.period_left > 0) {
+          bits.push(`还剩 ${user.period_left} 天`);
+        } else if (typeof user.days_to_next === "number") {
           bits.push(
             user.days_to_next <= 0 ? "就是今天" : `还有 ${user.days_to_next} 天`,
           );
@@ -549,10 +555,18 @@ function renderDetail(data) {
       </div>
       <div class="hero-count">
         <div class="num">${
-          state.days_to_next <= 0 ? "今天" : state.days_to_next
+          state.underway && state.period_left > 0
+            ? state.period_left
+            : state.days_to_next <= 0
+              ? "今天"
+              : state.days_to_next
         }</div>
         <div class="cap">${
-          state.days_to_next <= 0 ? "就是预计那天" : "距下次预计（天）"
+          state.underway && state.period_left > 0
+            ? `这次还剩（天）· 预计 ${esc(shortDate(state.period_end))} 干净`
+            : state.days_to_next <= 0
+              ? "就是预计那天"
+              : "距下次预计（天）"
         }</div>
       </div>
     </div>`;
@@ -563,7 +577,11 @@ function renderDetail(data) {
       <div class="track-marks">
         <span>今天第 ${esc(state.cycle_day)} 天</span>
         <span>${esc(state.phase_name)}</span>
-        <span>下次 ${esc(shortDate(state.next_start))}</span>
+        <span>${
+          state.underway && state.period_left > 0
+            ? `这次还剩 ${esc(state.period_left)} 天`
+            : `下次 ${esc(shortDate(state.next_start))}`
+        }</span>
       </div>
     </div>
 
@@ -1550,6 +1568,24 @@ async function boot() {
   if (wanted) app.tab = wanted.trim() || app.tab;
   el.subtitle.textContent = "正在读取…";
   await refresh();
+  keepFresh();
+}
+
+/** 页面开着不动的时候也要跟上：跨过零点、或者她在别处记了一条，刷新后就对得上。
+ *  正在编辑记录时跳过——不然你填到一半的表单会被刷掉。 */
+function keepFresh() {
+  const tick = () => {
+    if (document.visibilityState !== "visible") return;
+    if (!app.bridge) return;
+    if (app.editing) return;
+    const typing = document.activeElement;
+    if (typing && /^(INPUT|SELECT|TEXTAREA)$/.test(typing.tagName)) return;
+    refresh({ silent: true }).catch(() => {});
+  };
+  setInterval(tick, 60_000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") tick();
+  });
 }
 
 boot();

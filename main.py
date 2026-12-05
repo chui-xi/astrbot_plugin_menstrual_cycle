@@ -116,6 +116,8 @@ for _canon, _words in {
     "状态": ("状态", "看看", "怎么样", "现在", "status", "now", "state"),
     "预测": ("预测", "下次", "什么时候", "预测下次", "forecast", "next", "predict"),
     "历史": ("历史", "记录", "列表", "history", "list", "log"),
+    "日历": ("日历", "月历", "calendar", "cal"),
+    "备注": ("备注", "记一下", "note", "memo"),
     "设置": ("设置", "配置", "setting", "settings", "config", "set"),
     "提醒": ("提醒", "remind", "reminder"),
     "同步": ("同步", "sync", "push"),
@@ -156,7 +158,7 @@ SETTING_FIELDS: dict[str, tuple[str, str, float, float, str]] = {
 
 
 class MenstrualCyclePlugin(Star):
-    version = "1.8.1"
+    version = "1.8.2"
 
     def __init__(self, context: Context, config: AstrBotConfig | None = None) -> None:
         super().__init__(context)
@@ -613,10 +615,48 @@ class MenstrualCyclePlugin(Star):
 
         profile = await self._profile_for(
             event,
-            create=action in ("开始", "设置", "提醒", "状态", "同步", "疼痛", "暂停", "恢复"),
+            create=action
+            in ("开始", "设置", "提醒", "状态", "同步", "疼痛", "暂停", "恢复", "日历", "备注"),
         )
         if profile is not None:
             await self._remember_umo(profile, event)
+
+        if action == "日历":
+            if profile is None or not profile.periods:
+                yield event.plain_result("还没有任何记录。先说一句「经期 开始」。")
+                return
+            months = 2
+            if args:
+                try:
+                    months = int(args[0])
+                except ValueError:
+                    months = 2
+            state = compute_state(profile)
+            yield event.plain_result(
+                tt.render_calendar(profile, state, months, self._today(profile))
+            )
+            return
+
+        if action == "备注":
+            if profile is None or not profile.periods:
+                yield event.plain_result("还没有记录。先记一次开始，再写备注。")
+                return
+            note = " ".join(args).strip()
+            latest = profile.sorted_periods()[-1]
+            if not note:
+                current = latest.note or "（还没有备注）"
+                yield event.plain_result(
+                    f"{tt.pretty_date(latest.start)} 那条的备注：{current}\n"
+                    "要改就说「经期 备注 第二天最疼」。"
+                )
+                return
+            latest.note = note[:60]
+            await self.store.upsert(profile)
+            self.voice.invalidate(profile.user_key)
+            yield event.plain_result(
+                f"记下了：{tt.pretty_date(latest.start)} 那条的备注改成「{latest.note}」。"
+            )
+            return
 
         if action == "开始":
             if profile is None:
@@ -936,11 +976,16 @@ class MenstrualCyclePlugin(Star):
                 continue
             if record.start <= day <= record.end:
                 return False
-        # 有未结束的旧记录且这次更晚：把旧的收尾到前一天
+        # 有未结束的旧记录且这次更晚：把旧的收尾到前一天，
+        # 但最多只算一个经期的长度——忘了记结束不能凭空造出十几天的经期。
         open_records = [r for r in periods if r.end is None and r.start < day]
         if open_records:
             tail = open_records[-1]
-            tail.end = max(day - timedelta(days=1), tail.start)
+            span = max(2, min(10, profile.settings.period_length))
+            tail.end = min(
+                max(day - timedelta(days=1), tail.start),
+                tail.start + timedelta(days=span - 1),
+            )
         profile.periods.append(
             PeriodRecord(id=uuid.uuid4().hex[:8], start=day, end=None, note="")
         )
@@ -1131,7 +1176,7 @@ class MenstrualCyclePlugin(Star):
             return "pre"
         if state.phase.key == "pms":
             return "pms"
-        if state.underway and state.days_since_start >= max(1, state.period_length - 1):
+        if state.underway and state.period_left == 1:
             return "ending"
         if state.phase.key == "ovulation" and state.cycle_day == int(
             round(state.cycle_length * 0.5)
